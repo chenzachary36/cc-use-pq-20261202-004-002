@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from . import archives, demo, files
+from . import archives, demo, files, site_demo
 from .contracts import Refusal, canonical, integer, refuse
 from .httpd import Server
 from .service import Desk
@@ -46,6 +46,7 @@ def options():
     report.add_argument("report", choices=("staff", "outages"))
     report.add_argument("document", type=Path)
     commands.add_parser("demo", help="运行合成业务")
+    commands.add_parser("site-demo", help="运行地点现场核验（预约/双方确认/换版重约）合成演示")
     return parser
 
 
@@ -73,6 +74,8 @@ def execute(args):
         return {"key_path": str(files.create_key(args.key))}
     if command == "demo":
         return demo.run()
+    if command == "site-demo":
+        return site_demo.run()
     database = Store(args.db)
     if command == "initialize":
         database.initialize()

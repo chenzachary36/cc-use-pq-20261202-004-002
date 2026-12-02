@@ -9,6 +9,7 @@ from .views import case_access
 MATERIAL_EVENTS = {
     "material_attached", "permission_granted", "permission_ended",
     "material_disclosed", "finding_entered", "review_returned",
+    "site_visit_created", "site_visit_confirmed", "site_visit_voided",
 }
 EVENTS = MATERIAL_EVENTS | {"consultation_claimed", "case_closed", "case_reopened", "certificate_issued"}
 
@@ -22,16 +23,21 @@ def query_policy(db, who, row):
             (row["code"], who.code),
         ).fetchone()
         if matched:
-            return """AND EXISTS(
+            return """AND (
+                 EXISTS(
                  SELECT 1 FROM permissions p WHERE p.case_id=a.case_id
-                  AND p.code=a.subject AND p.reviewer=?)""", (who.code,)
+                  AND p.code=a.subject AND p.reviewer=?)
+                 OR EXISTS(
+                 SELECT 1 FROM site_visits v WHERE v.case_id=a.case_id
+                  AND v.code=a.subject AND v.reviewer=?))""", (who.code, who.code)
     missing()
 
 
 def visible_details(who, details):
     if who.role == "coordinator":
         return {field: details[field] for field in
-                ("category", "revision", "cycle", "previous_cycle", "covered", "result", "expires")
+                ("category", "revision", "cycle", "previous_cycle", "covered", "result", "expires",
+                 "visit", "party", "completed", "outcome", "reason", "reviewer", "scheduled_at", "deadline")
                 if field in details}
     return details
 

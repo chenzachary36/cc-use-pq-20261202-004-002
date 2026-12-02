@@ -30,6 +30,7 @@ def fixture():
         ("drawing-reviewer", "demo-drawing", "design_reader"),
         ("safety-reviewer", "demo-safety", "safety_reader"),
         ("site-reviewer", "demo-survey", "surveyor"),
+        ("site-backup", "demo-survey", "surveyor"),
         ("resident-alpha", None, "resident"),
     ]
     return {
@@ -113,9 +114,12 @@ def run():
         database = Store(Path(path) / "demo.sqlite3")
         database.initialize()
         fixed = int(time.time())
-        service = Desk(database, secrets.token_bytes(32), lambda: fixed)
+        from .site_demo import DemoClock, run_workflow as run_site_workflow
+        clock = DemoClock(fixed)
+        service = Desk(database, secrets.token_bytes(32), clock)
         manifest = fixture()
         service.import_registry(manifest)
+        passwords = {person["code"]: person["password"] for person in manifest["people"]}
         with Server(0, service) as server:
             thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             thread.start()
@@ -128,7 +132,10 @@ def run():
                     client = Client(server.server_port, response["session"])
                     client.post("/v1/recheck", {"password": person["password"]})
                     clients[person["code"]] = client
-                return run_workflow(service, clients, fixed)
+                extension = run_workflow(service, clients, fixed)
+                site_visit = run_site_workflow(service, clients, passwords, clock)
+                extension["site_visit"] = site_visit
+                return extension
             finally:
                 server.shutdown()
                 thread.join(timeout=3)

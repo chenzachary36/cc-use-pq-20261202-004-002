@@ -24,6 +24,7 @@ def log(db, now, actor, action, subject, *, cid=None, detail=None, offices=()):
          canonical(value["offices"]), older, current),
     )
     db.executemany("INSERT INTO audience(office,seq) VALUES(?,?)", ((org, seq) for org in value["offices"]))
+    return seq
 
 
 def visible(db, who, now, data):

@@ -89,6 +89,19 @@ def password(value):
     return value
 
 
+def check_phrase(value):
+    """现场同场核对口令：由居民与踏勘员线下约定，服务只保存加盐散列。"""
+    if not isinstance(value, str):
+        refuse("phrase", "同场核对口令格式无效")
+    try:
+        size = len(value.encode("utf-8"))
+    except UnicodeError:
+        refuse("phrase", "同场核对口令格式无效")
+    if not 1 <= size <= 128 or "\0" in value or any(ord(ch) < 32 for ch in value):
+        refuse("phrase", "同场核对口令须为 1 至 128 字节且不含控制字符")
+    return value
+
+
 def integer(value, name="序号", *, low=0, high=CLOCK_MAX):
     if type(value) is not int or not low <= value <= high:
         refuse("number", f"{name}超出允许区间")

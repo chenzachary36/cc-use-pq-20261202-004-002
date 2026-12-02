@@ -54,6 +54,8 @@ def withdraw_matching(db, now, where, arguments, reason):
         case_row = case(db, row["case_id"])
         audit.log(db, now, "system", "permission_ended", row["code"], cid=row["case_id"],
                   offices=(row["office"], case_row["office"]), detail={"reason": reason, "category": row["category"]})
+        from . import sitevisit
+        sitevisit.void_for_permission(db, now, row["code"], reason)
     return [row["code"] for row in rows]
 
 
@@ -86,6 +88,8 @@ def attach(db, who, now, data):
         db.execute("UPDATE material SET retired=? WHERE case_id=? AND category=? AND revision=?",
                    (now, row["code"], kind, prior["revision"]))
     revoked = withdraw_matching(db, now, "case_id=? AND category=?", (row["code"], kind), "material_replaced")
+    from . import sitevisit
+    invalidated_visits = sitevisit.outcomes_for_permissions(db, revoked)
     db.execute(
         "INSERT INTO material(case_id,category,revision,digest,deposited) VALUES(?,?,?,?,?)",
         (row["code"], kind, next_revision, hashed, now),
@@ -94,7 +98,8 @@ def attach(db, who, now, data):
     audit.log(db, now, who.code, "material_attached", kind, cid=row["code"], offices=(row["office"],),
               detail={"category": kind, "revision": next_revision})
     return {"case": row["code"], "version": changed["version"], "category": kind,
-            "material_revision": next_revision, "invalidated_permissions": revoked}
+            "material_revision": next_revision, "invalidated_permissions": revoked,
+            "invalidated_visits": invalidated_visits}
 
 
 def dispose(db, who, now, data):
@@ -140,6 +145,10 @@ def progress(db, row, include_material=False):
         finding = latest_finding(db, row["code"], kind, item["revision"])
         entry = {"category": kind, "revision": item["revision"], "deposited": item["deposited"],
                  "status": finding["result"] if finding else "pending"}
+        if finding:
+            visit = db.execute("SELECT code FROM site_visits WHERE finding_seq=?", (finding["seq"],)).fetchone()
+            if visit is not None:
+                entry["visit"] = visit["code"]
         if include_material:
             entry["digest"] = item["digest"]
             if finding:

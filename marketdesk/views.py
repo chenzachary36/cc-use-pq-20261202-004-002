@@ -75,10 +75,12 @@ def findings(db, who, now, data):
     if case_access(who, row):
         criterion, params = "", ()
     else:
-        criterion, params = "AND reviewer=?", (who.code,)
+        criterion, params = "AND f.reviewer=?", (who.code,)
     result = db.execute(
-        f"""SELECT seq,category,material_revision,reviewer,permission,result,reason,decided
-            FROM findings WHERE case_id=? AND seq>? {criterion} ORDER BY seq LIMIT ?""",
+        f"""SELECT f.seq,f.category,f.material_revision,f.reviewer,f.permission,f.result,f.reason,f.decided,
+                   v.code AS visit,v.state AS visit_state
+            FROM findings f LEFT JOIN site_visits v ON v.finding_seq=f.seq
+            WHERE f.case_id=? AND f.seq>? {criterion} ORDER BY f.seq LIMIT ?""",
         (row["code"], after, *params, limit + 1),
     ).fetchall()
     if not result and not case_access(who, row):

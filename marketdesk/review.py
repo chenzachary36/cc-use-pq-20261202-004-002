@@ -1,6 +1,6 @@
 """按人、用途、材料版本和时限核对授权，记录不可改写的结论。"""
 
-from . import audit, identity, materials
+from . import audit, identity, materials, sitevisit
 from .contracts import ROLE_CATEGORY, category, choose, digest, fields, forbidden, identifier, integer, missing, stale
 
 MAX_HOURS = 48
@@ -130,6 +130,12 @@ def decide(db, who, now, data):
         stale("digest_changed", "结论与已查看的材料摘要不一致")
     result = choose(data["result"], REASONS, "结论")
     reason = choose(data["reason"], REASONS[result], "说明代码")
+    visit = db.execute("SELECT * FROM site_visits WHERE permission=?", (item["code"],)).fetchone()
+    if visit is not None:
+        if visit["state"] != "complete" or visit["resident_at"] is None or visit["surveyor_at"] is None:
+            stale("visit_confirmation_incomplete", "地点现场核验尚缺双方确认，不能提交核验结论")
+        if visit["material_revision"] != item["material_revision"] or visit["material_digest"] != item["material_digest"]:
+            stale("visit_material_mismatch", "约访核对的材料版本与授权不一致")
     seq = db.execute(
         """INSERT INTO findings(permission,case_id,category,material_revision,digest,reviewer,office,result,reason,decided)
            VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING seq""",
@@ -137,11 +143,19 @@ def decide(db, who, now, data):
          who.code, who.office, result, reason, now),
     ).fetchone()[0]
     db.execute("UPDATE permissions SET state='used',ended=? WHERE code=?", (now, item["code"]))
+    if visit is not None:
+        db.execute(
+            "UPDATE site_visits SET state='concluded',finding_seq=?,concluded_at=? WHERE code=?",
+            (seq, now, visit["code"]),
+        )
     changed = materials.next_version(db, now, row["code"])
     audit.log(db, now, who.code, "finding_entered", item["code"], cid=row["code"],
-              offices=(who.office, row["office"]), detail={"seq": seq, "result": result, "category": item["category"]})
+              offices=(who.office, row["office"]),
+              detail={"seq": seq, "result": result, "category": item["category"],
+                      **({"visit": visit["code"]} if visit is not None else {})})
     return {"finding": seq, "case": row["code"], "version": changed["version"],
-            "category": item["category"], "material_revision": item["material_revision"], "result": result}
+            "category": item["category"], "material_revision": item["material_revision"], "result": result,
+            **({"visit": visit["code"]} if visit is not None else {})}
 
 
 def return_grant(db, who, now, data):
@@ -154,6 +168,7 @@ def return_grant(db, who, now, data):
         "UPDATE permissions SET state='withdrawn',ended=?,close_reason=? WHERE code=?",
         (now, reason, item["code"]),
     )
+    sitevisit.void_for_permission(db, now, item["code"], reason)
     audit.log(db, now, who.code, "review_returned", item["code"], cid=row["code"],
               offices=(who.office, row["office"]), detail={"category": item["category"], "reason": reason})
     return permission_view(read_permission(db, item["code"]), now)

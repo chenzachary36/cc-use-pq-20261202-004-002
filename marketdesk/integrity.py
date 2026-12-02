@@ -74,8 +74,76 @@ def certificate_references(db, row, body):
                 or found["category"] != action["category"] or found["material_revision"] != action["revision"]
                 or found["decided"] > row["issued"] or action["category"] in categories):
             return False
+        visit_code = action.get("visit")
+        if visit_code is not None:
+            if action["category"] != "site":
+                return False
+            visit = db.execute("SELECT * FROM site_visits WHERE code=?", (visit_code,)).fetchone()
+            if (visit is None or visit["case_id"] != row["case_id"]
+                    or visit["material_revision"] != action["revision"]
+                    or visit["finding_seq"] != found["seq"] or visit["state"] != "concluded"
+                    or visit["reviewer"] != found["reviewer"]
+                    or visit["resident_at"] is None or visit["surveyor_at"] is None
+                    or visit["completed_at"] is None or visit["completed_at"] > row["issued"]
+                    or action.get("visit_completed") != visit["completed_at"]):
+                return False
         categories.add(action["category"])
     return categories == CHECKLISTS[body["topic"]]
+
+
+def scan_visits(db):
+    for visit in db.execute("SELECT * FROM site_visits ORDER BY code"):
+        permission = db.execute("SELECT * FROM permissions WHERE code=?", (visit["permission"],)).fetchone()
+        if (permission is None or permission["code"] != visit["permission"]
+                or permission["case_id"] != visit["case_id"] or permission["reviewer"] != visit["reviewer"]
+                or permission["office"] != visit["office"] or permission["category"] != "site"
+                or permission["material_revision"] != visit["material_revision"]
+                or permission["material_digest"] != visit["material_digest"]):
+            yield "visit_authority", visit["code"]
+        material = db.execute(
+            """SELECT 1 FROM material WHERE case_id=? AND category='site' AND revision=? AND digest=?""",
+            (visit["case_id"], visit["material_revision"], visit["material_digest"]),
+        ).fetchone()
+        if material is None or len(visit["phrase_salt"] or b"") != 16 or len(visit["phrase_hash"] or b"") != 32:
+            yield "visit_record", visit["code"]
+        if not visit["created"] <= visit["scheduled_at"] <= visit["deadline"] or visit["deadline"] <= visit["created"]:
+            yield "visit_schedule", visit["code"]
+        state = visit["state"]
+        resident, surveyor = visit["resident_at"], visit["surveyor_at"]
+        if state in {"complete", "concluded"} and (resident is None or surveyor is None
+                                                  or visit["completed_at"] is None or visit["complete_seq"] is None):
+            yield "visit_completion", visit["code"]
+        if visit["completed_at"] is not None and (
+                (resident is not None and visit["completed_at"] < resident)
+                or (surveyor is not None and visit["completed_at"] < surveyor)):
+            yield "visit_completion_order", visit["code"]
+        if state == "voided":
+            if visit["outcome"] not in {"completed_before_void", "voided_before_completion"} or visit["voided_at"] is None:
+                yield "visit_void", visit["code"]
+            elif visit["outcome"] == "completed_before_void":
+                if resident is None or surveyor is None or visit["completed_at"] is None \
+                        or visit["completed_at"] > visit["voided_at"]:
+                    yield "visit_void_order", visit["code"]
+            elif resident is not None and surveyor is not None:
+                yield "visit_void_order", visit["code"]
+        elif visit["outcome"] is not None or visit["voided_at"] is not None:
+            yield "visit_state", visit["code"]
+        if state == "concluded":
+            finding = db.execute("SELECT * FROM findings WHERE seq=?", (visit["finding_seq"],)).fetchone()
+            if (finding is None or finding["result"] != "verified" or finding["category"] != "site"
+                    or finding["case_id"] != visit["case_id"]
+                    or finding["material_revision"] != visit["material_revision"]
+                    or finding["reviewer"] != visit["reviewer"]
+                    or finding["decided"] < (visit["completed_at"] or 0)
+                    or permission is None or permission["state"] != "used"):
+                yield "visit_conclusion", visit["code"]
+            duplicate = db.execute(
+                "SELECT COUNT(*) AS n FROM site_visits WHERE finding_seq=?", (visit["finding_seq"],),
+            ).fetchone()["n"]
+            if duplicate != 1:
+                yield "visit_finding_link", visit["code"]
+        elif visit["finding_seq"] is not None or visit["concluded_at"] is not None:
+            yield "visit_state", visit["code"]
 
 
 def inspect(db, key):
@@ -85,7 +153,7 @@ def inspect(db, key):
     failures = []
     checks = () if not physical or not references else (
         scan_cases(db, key), scan_card_updates(db), scan_versions(db),
-        scan_permits(db), scan_certificates(db, key),
+        scan_permits(db), scan_visits(db), scan_certificates(db, key),
     )
     for section in checks:
         for check, identifier in section:
@@ -95,7 +163,7 @@ def inspect(db, key):
         if len(failures) >= 40:
             break
     counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in
-              ("consultations", "cases", "permissions", "findings", "certificates")}
+              ("consultations", "cases", "permissions", "findings", "certificates", "site_visits")}
     return {"ok": physical and references and chain["valid"] and not failures, "audit": chain,
             "database": physical, "references": references, "issues": failures, "counts": counts}
 

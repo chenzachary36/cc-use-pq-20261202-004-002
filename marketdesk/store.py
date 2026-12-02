@@ -6,6 +6,48 @@ import sqlite3
 
 from .contracts import Refusal
 
+SCHEMA_VERSION = 2
+
+SITE_VISITS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS site_visits(
+    code TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES cases(code),
+    owner TEXT NOT NULL REFERENCES people(code),
+    reviewer TEXT NOT NULL REFERENCES people(code),
+    office TEXT NOT NULL REFERENCES offices(code),
+    permission TEXT NOT NULL UNIQUE REFERENCES permissions(code),
+    category TEXT NOT NULL DEFAULT 'site',
+    material_revision INTEGER NOT NULL,
+    material_digest TEXT NOT NULL,
+    scheduled_at INTEGER NOT NULL,
+    deadline INTEGER NOT NULL,
+    phrase_salt BLOB NOT NULL,
+    phrase_hash BLOB NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('open','complete','concluded','voided')),
+    resident_at INTEGER,
+    surveyor_at INTEGER,
+    resident_session TEXT,
+    surveyor_session TEXT,
+    completed_at INTEGER,
+    complete_seq INTEGER,
+    finding_seq INTEGER REFERENCES findings(seq),
+    concluded_at INTEGER,
+    voided_at INTEGER,
+    void_reason TEXT,
+    outcome TEXT CHECK(outcome IS NULL OR outcome IN ('completed_before_void','voided_before_completion')),
+    created INTEGER NOT NULL,
+    FOREIGN KEY(case_id,category,material_revision) REFERENCES material(case_id,category,revision)
+);
+CREATE INDEX IF NOT EXISTS site_visit_case_idx ON site_visits(case_id,code);
+CREATE INDEX IF NOT EXISTS site_visit_owner_idx ON site_visits(owner,state,code);
+CREATE INDEX IF NOT EXISTS site_visit_reviewer_idx ON site_visits(reviewer,state,code);
+CREATE INDEX IF NOT EXISTS site_visit_finding_idx ON site_visits(finding_seq);
+"""
+
+MIGRATIONS = {
+    1: SITE_VISITS_SCHEMA,
+}
+
 SCHEMA = """
 CREATE TABLE offices(
     code TEXT PRIMARY KEY,
@@ -163,6 +205,39 @@ CREATE TABLE requests(
     recorded INTEGER NOT NULL,
     PRIMARY KEY(person,request)
 );
+CREATE TABLE site_visits(
+    code TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES cases(code),
+    owner TEXT NOT NULL REFERENCES people(code),
+    reviewer TEXT NOT NULL REFERENCES people(code),
+    office TEXT NOT NULL REFERENCES offices(code),
+    permission TEXT NOT NULL UNIQUE REFERENCES permissions(code),
+    category TEXT NOT NULL DEFAULT 'site',
+    material_revision INTEGER NOT NULL,
+    material_digest TEXT NOT NULL,
+    scheduled_at INTEGER NOT NULL,
+    deadline INTEGER NOT NULL,
+    phrase_salt BLOB NOT NULL,
+    phrase_hash BLOB NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('open','complete','concluded','voided')),
+    resident_at INTEGER,
+    surveyor_at INTEGER,
+    resident_session TEXT,
+    surveyor_session TEXT,
+    completed_at INTEGER,
+    complete_seq INTEGER,
+    finding_seq INTEGER REFERENCES findings(seq),
+    concluded_at INTEGER,
+    voided_at INTEGER,
+    void_reason TEXT,
+    outcome TEXT CHECK(outcome IS NULL OR outcome IN ('completed_before_void','voided_before_completion')),
+    created INTEGER NOT NULL,
+    FOREIGN KEY(case_id,category,material_revision) REFERENCES material(case_id,category,revision)
+);
+CREATE INDEX site_visit_case_idx ON site_visits(case_id,code);
+CREATE INDEX site_visit_owner_idx ON site_visits(owner,state,code);
+CREATE INDEX site_visit_reviewer_idx ON site_visits(reviewer,state,code);
+CREATE INDEX site_visit_finding_idx ON site_visits(finding_seq);
 CREATE TRIGGER immutable_finding_update BEFORE UPDATE ON findings
 BEGIN SELECT RAISE(ABORT,'immutable'); END;
 CREATE TRIGGER immutable_finding_delete BEFORE DELETE ON findings
@@ -199,30 +274,38 @@ class Store:
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 1:
+            if version == SCHEMA_VERSION:
                 db.commit()
                 return
-            if version != 0:
+            if version not in (0, *MIGRATIONS):
                 raise RuntimeError("无法识别数据库版本")
-            statement = ""
-            for line in SCHEMA.splitlines(keepends=True):
-                statement += line
-                if sqlite3.complete_statement(statement):
-                    db.execute(statement)
-                    statement = ""
-            if statement.strip():
-                raise RuntimeError("数据库结构不完整")
-            db.execute("PRAGMA user_version = 1")
+            if version == 0:
+                self._run_statements(db, SCHEMA)
+            else:
+                for from_version in range(version, SCHEMA_VERSION):
+                    self._run_statements(db, MIGRATIONS[from_version])
+            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             db.commit()
         finally:
             db.close()
+
+    @staticmethod
+    def _run_statements(db, text):
+        statement = ""
+        for line in text.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                db.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("数据库结构不完整")
 
     @contextmanager
     def transaction(self, *, write=False):
         db = self.connect()
         try:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
-                raise RuntimeError("数据库尚未初始化")
+            if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                raise RuntimeError("数据库尚未初始化或需要迁移")
             if not write:
                 db.execute("PRAGMA query_only = ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")

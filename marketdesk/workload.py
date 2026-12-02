@@ -36,6 +36,19 @@ def todo(db, row, now):
         entry = {"category": topic, "state": label}
         if consent and label == "awaiting_check":
             entry["consent_until"] = consent["expires"]
+        if topic == "site" and present["status"] not in {"verified", "needs_correction", "missing"}:
+            visit = db.execute(
+                """SELECT code,state,deadline,resident_at,surveyor_at FROM site_visits
+                   WHERE case_id=? AND material_revision=? ORDER BY created DESC,code DESC LIMIT 1""",
+                (row["code"], present["revision"]),
+            ).fetchone()
+            if visit is not None:
+                entry["site_visit"] = {
+                    "visit": visit["code"],
+                    "state": "expired" if visit["state"] == "open" and now >= visit["deadline"] else visit["state"],
+                    "resident_confirmed": visit["resident_at"] is not None,
+                    "surveyor_confirmed": visit["surveyor_at"] is not None,
+                }
         distribution.append(entry)
     all_ready = all(item["state"] == "verified" for item in distribution)
     return {"case": row["code"], "cycle": row["cycle"], "changed": row["changed"],

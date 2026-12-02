@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import json
 import time
 
-from . import audit, certificates, consultations, export, identity, integrity, materials, registry_report, review, timeline, views, workload
+from . import audit, certificates, consultations, export, identity, integrity, materials, registry_report, review, sitevisit, timeline, views, workload
 from .contracts import canonical, fields, fingerprint, identifier, integer, refuse, stale, unauthenticated
 
 
@@ -37,6 +37,11 @@ ACTIONS = {
     "open-review": Action(review.open_grant, True),
     "return-review": Action(review.return_grant, True, True),
     "enter-finding": Action(review.decide, True, True),
+    "create-site-visit": Action(sitevisit.create, True, True),
+    "confirm-site-visit": Action(sitevisit.confirm, True, True),
+    "view-site-visit": Action(sitevisit.view, False),
+    "list-site-visits": Action(sitevisit.index, False),
+    "revoke-site-visit": Action(sitevisit.revoke, True, True),
     "issue-certificate": Action(certificates.release, True, True, True),
     "view-certificate": Action(certificates.visible, False),
     "list-certificates": Action(certificates.history, False),

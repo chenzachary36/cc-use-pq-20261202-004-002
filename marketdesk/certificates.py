@@ -20,7 +20,18 @@ def current_checks(db, row):
         if entry["status"] != "verified":
             stale("material_unverified", "当前必需材料尚未通过核验")
         record = materials.latest_finding(db, row["code"], entry["category"], entry["revision"])
-        findings.append({"category": entry["category"], "revision": entry["revision"], "finding": record["seq"]})
+        check = {"category": entry["category"], "revision": entry["revision"], "finding": record["seq"]}
+        visit = db.execute(
+            "SELECT code,state,completed_at,finding_seq FROM site_visits WHERE finding_seq=?",
+            (record["seq"],),
+        ).fetchone()
+        if visit is not None:
+            if (visit["state"] != "concluded" or visit["finding_seq"] != record["seq"]
+                    or visit["code"] != entry.get("visit")):
+                stale("visit_evidence_mismatch", "地点结论未对应实际完成的同次现场核验")
+            check["visit"] = visit["code"]
+            check["visit_completed"] = visit["completed_at"]
+        findings.append(check)
     return findings
 
 
